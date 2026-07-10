@@ -162,3 +162,25 @@ code { background: var(--accent-soft); padding: 1px 5px; border-radius: 5px; fon
 /* Footer */
 .site-footer { border-top: 1px solid var(--line); padding: 26px 0 40px; margin-top: 30px; }
 .site-footer p { color: var(--muted); font-size: .88rem; margin: 0; }
+
+/* Inline confirmation form (fallback when the sandbox suppresses dialogs) */
+.rec-pending { margin-top: 14px; padding: 14px; border: 1px dashed var(--line-strong); border-radius: 10px; }
+.rec-pending label { display: block; font-size: .9rem; margin-bottom: 8px; }
+.rec-pending__row { display: flex; gap: 8px; flex-wrap: wrap; }
+.rec-pending__row input { flex: 1; min-width: 180px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: inherit; font: inherit; }
+
+/* Creation forms (new application / new job) */
+.rec-form { margin: 0 0 16px; padding: 18px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--card); }
+.rec-form__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.rec-form__field label { display: block; font-size: .78rem; color: var(--muted); margin-bottom: 4px; }
+.rec-form__field input, .rec-form__field select { width: 100%; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: inherit; font: inherit; }
+.rec-form__check { display: flex; align-items: center; gap: 8px; font-size: .9rem; margin-top: 12px; }
+.rec-form__actions { margin-top: 14px; display: flex; gap: 10px; }
+
+/* Evidence controls inside the detail panel */
+.rec-evidence { margin-top: 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; }
+.rec-evidence h4 { margin-bottom: 10px; }
+.rec-evidence .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 8px; }
+.rec-evidence .row:last-child { margin-bottom: 0; }
+.rec-evidence input[type="number"], .rec-evidence select { padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: inherit; font: inherit; }
+.rec-evidence .rec-form__check { margin-top: 0; }

@@ -239,6 +239,106 @@
     return out;
   }
 
+  // ---- Record creation & evidence -------------------------------------------
+  // Creating records and recording evidence never moves a stage by itself —
+  // evidence opens a gate, and only advance()/issueLoi() cross it.
+
+  // New application, always at the first stage. The caller supplies the ids.
+  function createApplication(fields, opts) {
+    const at = (opts && opts.at) || nowIso();
+    for (const k of ["id", "candidateId", "candidateName", "email", "jobId"]) {
+      if (!fields || !fields[k]) throw new Error("createApplication: missing " + k);
+    }
+    const app = {
+      id: fields.id, candidateId: fields.candidateId, candidateName: fields.candidateName,
+      email: fields.email, jobId: fields.jobId,
+      stage: "Application", status: STATUS.ACTIVE, statusReason: null,
+      profile: Object.assign({ applicationComplete: false }, fields.profile || {}),
+      assessment: {}, interview: { rounds: [] }, offer: {}, loi: null,
+      history: [],
+    };
+    record(app, "applied", { at });
+    return app;
+  }
+
+  // Terminal records are closed for edits; held ones stay editable (a hold is
+  // often "waiting for exactly this evidence").
+  function notEditable(app) {
+    if (app.status === STATUS.REJECTED || app.status === STATUS.LOI_ISSUED) {
+      return { ok: false, reasons: ["Application is " + app.status + "; its record can no longer be edited"] };
+    }
+    return null;
+  }
+
+  function updateProfile(app, patch, opts) {
+    const at = (opts && opts.at) || nowIso();
+    const bad = notEditable(app); if (bad) return bad;
+    app.profile = Object.assign({}, app.profile, patch || {});
+    record(app, "profile_updated", { at, fields: Object.keys(patch || {}) });
+    return { ok: true };
+  }
+
+  function recordAssessment(app, result, opts) {
+    const at = (opts && opts.at) || nowIso();
+    const bad = notEditable(app); if (bad) return bad;
+    const score = result && result.score;
+    if (typeof score !== "number" || isNaN(score)) {
+      return { ok: false, reasons: ["An assessment result must include a numeric score"] };
+    }
+    app.assessment = Object.assign({}, app.assessment);
+    if (!app.assessment.invitedAt) app.assessment.invitedAt = at;
+    app.assessment.completedAt = (result && result.completedAt) || at;
+    app.assessment.score = score;
+    record(app, "assessment_recorded", { at, score });
+    return { ok: true };
+  }
+
+  // Upsert one interview round by name (completed / recommendation / panel).
+  function recordRound(app, round, opts) {
+    const at = (opts && opts.at) || nowIso();
+    const bad = notEditable(app); if (bad) return bad;
+    if (!round || !round.name) return { ok: false, reasons: ["A round needs a name"] };
+    app.interview = app.interview || {};
+    app.interview.rounds = app.interview.rounds || [];
+    let r = app.interview.rounds.find((x) => x.name === round.name);
+    if (!r) { r = { name: round.name }; app.interview.rounds.push(r); }
+    if (round.completed != null) r.completed = !!round.completed;
+    if (round.recommendation != null) r.recommendation = round.recommendation;
+    if (round.panel != null) r.panel = round.panel;
+    record(app, "round_recorded", {
+      at, round: round.name,
+      completed: !!r.completed, recommendation: r.recommendation || null,
+    });
+    return { ok: true };
+  }
+
+  // Offer evidence: extend it, record the candidate's acceptance, or add one
+  // named approval. Each is additive — nothing here can un-accept or revoke.
+  function recordOffer(app, patch, opts) {
+    const at = (opts && opts.at) || nowIso();
+    const bad = notEditable(app); if (bad) return bad;
+    if (!patch || (!patch.extended && patch.accepted !== true && !patch.approval)) {
+      return { ok: false, reasons: ["Nothing to record: pass extended, accepted, or approval"] };
+    }
+    app.offer = Object.assign({}, app.offer);
+    const noted = [];
+    if (patch.extended && !app.offer.extendedAt) { app.offer.extendedAt = at; noted.push("extended"); }
+    if (patch.accepted === true) {
+      if (!app.offer.extendedAt) return { ok: false, reasons: ["An offer must be extended before it can be accepted"] };
+      if (!app.offer.accepted) { app.offer.accepted = true; app.offer.acceptedAt = at; noted.push("accepted"); }
+    }
+    if (patch.approval) {
+      app.offer.approvals = (app.offer.approvals || []).slice();
+      if (!app.offer.approvals.includes(patch.approval)) {
+        app.offer.approvals.push(patch.approval);
+        noted.push("approved by " + patch.approval);
+      }
+    }
+    if (!noted.length) return { ok: false, reasons: ["Already recorded — nothing changed"] };
+    record(app, "offer_updated", { at, noted: noted.join(", ") });
+    return { ok: true };
+  }
+
   // ---- Reporting -----------------------------------------------------------
   function summarize(apps) {
     const byStage = {};
@@ -258,6 +358,7 @@
     STAGES, STATUS, DEFAULT_CRITERIA,
     criteriaFor, stageIndex, nextStage,
     gateCheck, advance, issueLoi, hold, release, reject,
+    createApplication, updateProfile, recordAssessment, recordRound, recordOffer,
     batchAdvance, summarize,
   };
 

@@ -134,6 +134,54 @@ console.log("Summary counts match the records");
     "per-stage counts match the dataset");
 }
 
+console.log("Creating records and recording evidence");
+{
+  // A brand-new application starts at stage 1 with nothing assumed.
+  const job = RECRUIT_JOBS[0]; // SWE: minCgpa 7.0, cutoff 65, rounds Tech+HR, approvals HR Lead + Engineering Head
+  const a = R.createApplication({
+    id: "APP-100", candidateId: "C-200", candidateName: "Nikhil Rao",
+    email: "nikhil.rao@example.com", jobId: job.id,
+  });
+  assert(a.stage === "Application" && a.status === R.STATUS.ACTIVE, "createApplication starts at Application, active");
+  assert(a.history.length === 1 && a.history[0].event === "applied", "creation is the first history event");
+  assert(!R.gateCheck(a, job).met, "an empty profile does not clear the eligibility gate");
+
+  let thrown = false;
+  try { R.createApplication({ id: "APP-101", candidateName: "No Ids" }); } catch (e) { thrown = true; }
+  assert(thrown, "createApplication refuses a record with missing ids");
+
+  // Evidence opens gates; only advance() crosses them.
+  assert(R.updateProfile(a, { degree: "B.Tech", branch: "CSE", gradYear: 2026, cgpa: 8.1, applicationComplete: true }).ok,
+    "updateProfile records the eligibility evidence");
+  assert(a.stage === "Application", "recording evidence never moves the stage by itself");
+  assert(R.advance(a, job).ok && a.stage === "Assessment", "the eligibility evidence opens the gate");
+
+  assert(!R.recordAssessment(a, {}).ok, "an assessment result without a numeric score is refused");
+  assert(R.recordAssessment(a, { score: 79 }).ok && a.assessment.completedAt, "recording a score marks the assessment complete");
+  assert(R.advance(a, job).ok && a.stage === "Interview", "the score opens the assessment gate");
+
+  assert(!R.recordRound(a, {}).ok, "a round without a name is refused");
+  R.recordRound(a, { name: "Technical", completed: true, recommendation: "proceed" });
+  assert(!R.gateCheck(a, job).met, "one of two required rounds is not enough");
+  R.recordRound(a, { name: "HR", completed: true, recommendation: "proceed" });
+  assert(R.advance(a, job).ok && a.stage === "Interim Offer", "both proceed rounds open the interview gate");
+
+  assert(!R.recordOffer(a, { accepted: true }).ok, "acceptance cannot be recorded before the offer is extended");
+  R.recordOffer(a, { extended: true });
+  R.recordOffer(a, { accepted: true });
+  R.recordOffer(a, { approval: "HR Lead" });
+  assert(!R.gateCheck(a, job).met, "one of two required approvals is not enough");
+  R.recordOffer(a, { approval: "HR Lead" });
+  assert(a.offer.approvals.length === 1, "a duplicate approval is not double-counted");
+  R.recordOffer(a, { approval: "Engineering Head" });
+  assert(R.gateCheck(a, job).met, "acceptance plus both approvals open the LOI gate");
+  assert(R.issueLoi(a, job, { confirm: "APP-100", issuedBy: "test" }).ok && a.status === R.STATUS.LOI_ISSUED,
+    "the full lifecycle ends in an explicit LOI");
+  assert(!R.updateProfile(a, { cgpa: 9 }).ok, "an issued LOI's record can no longer be edited");
+  assert(a.history.filter((h) => ["profile_updated", "assessment_recorded", "round_recorded", "offer_updated"].includes(h.event)).length === 8,
+    "every piece of recorded evidence is in the audit history");
+}
+
 console.log("");
 if (failures) { console.error(failures + " failure(s)."); process.exit(1); }
 console.log("All recruitment engine tests passed.");

@@ -37,6 +37,8 @@
     <div class="rec-summary" id="recSummary"></div>
 
     <div class="rec-toolbar">
+      <button class="btn btn--primary btn--sm" id="recNewAppBtn">+ New application</button>
+      <button class="btn btn--ghost btn--sm" id="recNewJobBtn">+ New job</button>
       <select id="recJobFilter" aria-label="Filter by job"></select>
       <select id="recStatusFilter" aria-label="Filter by status">
         <option value="All">All statuses</option>
@@ -50,6 +52,7 @@
       <button class="btn btn--primary btn--sm" id="recBatchBtn" title="Advances each gate-met active application one stage. Never issues an LOI.">Advance all ready</button>
       <button class="btn btn--ghost btn--sm" id="recResetBtn">Reset demo data</button>
     </div>
+    <div id="recForms"></div>
     <div class="chips" id="recStageChips" style="margin-bottom:14px"></div>
     <p class="rec-msg" id="recBatchMsg" role="status"></p>
 

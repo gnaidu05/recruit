@@ -16,6 +16,22 @@ localStorage); "Reset demo data" restores the samples. In production the same
 engine runs against the Supabase tables in
 [`supabase/recruitment-schema.sql`](supabase/recruitment-schema.sql).
 
+## Working the pipeline in the console
+
+- **+ New job** — define a role and its gate criteria (eligible degrees,
+  branches, batch years, CGPA cutoff, assessment cutoff, required interview
+  rounds, required approvals).
+- **+ New application** — add a candidate to a job. The same person (matched
+  by email) keeps one candidate id across jobs and can hold at most one
+  application per job.
+- **Move candidates between buckets** — open an application's details and use
+  the *Update record* section to record the evidence the next gate reads:
+  eligibility fields at Application, the assessment score at Assessment,
+  per-round completion and panel recommendations at Interview, and offer
+  extension / acceptance / approvals at Interim Offer. Recording evidence
+  never moves the stage by itself — it opens the gate, and the **Advance**
+  (or **Issue LOI**) action crosses it.
+
 ## The unit of work: an application
 
 One **application** = one candidate applied to one job. A candidate may have
@@ -96,9 +112,9 @@ excluded — and why".
 | File | Role |
 |------|------|
 | `index.html` | The recruiter console. |
-| `assets/js/recruitment-engine.js` | Pure pipeline logic — stages, gates, advance/hold/release/reject, explicit-only `issueLoi`, `batchAdvance`, audit history, `summarize`. No DOM, no network. |
+| `assets/js/recruitment-engine.js` | Pure pipeline logic — stages, gates, advance/hold/release/reject, explicit-only `issueLoi`, `batchAdvance`, `createApplication` + evidence recorders (`updateProfile`, `recordAssessment`, `recordRound`, `recordOffer`), audit history, `summarize`. No DOM, no network. |
 | `assets/js/recruitment-data.js` | Demo jobs and applications, including the trap cases (missing score, missing approval, one candidate with two applications). |
-| `assets/js/recruitment-ui.js` | Console rendering and actions. All candidate content is escaped before `innerHTML`. |
+| `assets/js/recruitment-ui.js` | Console rendering and actions: creation forms, per-stage evidence controls, gated stage moves. All user-entered content is escaped before `innerHTML`. |
 | `assets/css/recruit.css` | Standalone stylesheet with light/dark support. |
 | `supabase/recruitment-schema.sql` | Production tables + triggers enforcing the same rules server-side. |
 | `scripts/test-recruitment.js` | Engine test suite: `node scripts/test-recruitment.js`. |
@@ -122,6 +138,7 @@ excluded — and why".
 node scripts/test-recruitment.js
 ```
 
-36 assertions covering the gates, the no-skip rule, explicit-only LOI
-issuance, hold/reject reasons, batch splits, and per-job application
-independence.
+56 assertions covering the gates, the no-skip rule, explicit-only LOI
+issuance, hold/reject reasons, batch splits, per-job application
+independence, and the create/record-evidence lifecycle from a blank
+application to an issued LOI.

@@ -1,10 +1,20 @@
 /* Fresher Recruitment Engine — recruiter console (index.html).
  *
  * Renders the pipeline summary, the applications table and the per-application
- * gate detail, and wires the recruiter actions to the engine (RECRUIT):
- * advance / hold / release / reject / issue LOI. Console state persists to
- * localStorage so actions survive a reload; "Reset demo data" restores the
- * sample dataset. All candidate-provided content is escaped before innerHTML.
+ * detail, and wires the recruiter actions to the engine (RECRUIT):
+ *   - create jobs and applications,
+ *   - record stage evidence (profile, assessment score, interview rounds,
+ *     offer extension/acceptance/approvals),
+ *   - advance / hold / release / reject / issue LOI.
+ * Recording evidence never moves a stage; it opens the gate, and only the
+ * Advance / Issue LOI actions cross it.
+ *
+ * Confirmations use native prompt()/confirm() where available; embedded
+ * sandboxes that suppress dialogs (they return null/false instantly) get an
+ * inline confirmation form instead, so no action is ever a dead button.
+ *
+ * Console state persists to localStorage; "Reset demo data" restores the
+ * sample dataset. All user-entered content is escaped before innerHTML.
  */
 (function () {
   "use strict";
@@ -37,6 +47,16 @@
     jobs = JSON.parse(JSON.stringify(RECRUIT_JOBS));
     apps = JSON.parse(JSON.stringify(RECRUIT_APPS));
     saveState();
+  }
+
+  // Sequential ids: next free APP-### / C-### / JOB-### in this console.
+  function nextId(prefix, ids) {
+    let max = 0;
+    for (const id of ids) {
+      const m = String(id || "").match(new RegExp("^" + prefix + "-(\\d+)$"));
+      if (m) max = Math.max(max, parseInt(m[1], 10));
+    }
+    return prefix + "-" + String(max + 1).padStart(3, "0");
   }
 
   // ---- Filters ---------------------------------------------------------------
@@ -96,6 +116,254 @@
       b.addEventListener("click", () => openDetail(b.getAttribute("data-detail"))));
   }
 
+  // ---- Creation forms ---------------------------------------------------------
+  let openForm = null; // 'app' | 'job' | null
+
+  function formField(label, inner) {
+    return `<div class="rec-form__field"><label>${esc(label)}</label>${inner}</div>`;
+  }
+
+  function renderForms() {
+    const host = document.getElementById("recForms");
+    if (!openForm) { host.innerHTML = ""; return; }
+
+    if (openForm === "app") {
+      const options = jobs.map((j) => `<option value="${esc(j.id)}">${esc(j.title)}</option>`).join("");
+      host.innerHTML = `<div class="rec-form">
+        <h3>New application</h3>
+        <p class="muted" style="margin-top:-6px">One application = one candidate applied to one job. It starts at the Application stage; eligibility is checked by the gate, not at entry.</p>
+        <div class="rec-form__grid">
+          ${formField("Candidate name", `<input id="nfName" type="text">`)}
+          ${formField("Email", `<input id="nfEmail" type="email">`)}
+          ${formField("Job", `<select id="nfJob">${options}</select>`)}
+          ${formField("Degree", `<input id="nfDegree" type="text" placeholder="B.Tech">`)}
+          ${formField("Branch", `<input id="nfBranch" type="text" placeholder="CSE">`)}
+          ${formField("Graduation year", `<input id="nfGradYear" type="number" placeholder="2026">`)}
+          ${formField("CGPA (10-point)", `<input id="nfCgpa" type="number" step="0.1" min="0" max="10">`)}
+        </div>
+        <label class="rec-form__check"><input id="nfComplete" type="checkbox"> Application form is complete</label>
+        <div class="rec-form__actions">
+          <button class="btn btn--primary btn--sm" id="nfSubmit">Add application</button>
+          <button class="btn btn--ghost btn--sm" id="nfCancel">Cancel</button>
+        </div>
+        <p class="rec-msg" id="recFormMsg" role="status"></p>
+      </div>`;
+      document.getElementById("nfSubmit").addEventListener("click", submitNewApp);
+      document.getElementById("nfCancel").addEventListener("click", () => { openForm = null; renderForms(); });
+      document.getElementById("nfName").focus();
+
+    } else if (openForm === "job") {
+      const d = R.DEFAULT_CRITERIA;
+      host.innerHTML = `<div class="rec-form">
+        <h3>New job</h3>
+        <p class="muted" style="margin-top:-6px">The criteria below become this job's stage gates. Comma-separate lists; leave branches empty for "any branch".</p>
+        <div class="rec-form__grid">
+          ${formField("Job title", `<input id="njTitle" type="text" placeholder="Graduate Data Engineer — 2026 Batch">`)}
+          ${formField("Eligible degrees", `<input id="njDegrees" type="text" value="${esc(d.degrees.join(", "))}">`)}
+          ${formField("Eligible branches (empty = any)", `<input id="njBranches" type="text" placeholder="CSE, IT">`)}
+          ${formField("Graduation years", `<input id="njYears" type="text" value="${esc(d.gradYears.join(", "))}">`)}
+          ${formField("Minimum CGPA", `<input id="njCgpa" type="number" step="0.1" value="${esc(d.minCgpa)}">`)}
+          ${formField("Assessment cutoff (%)", `<input id="njCutoff" type="number" value="${esc(d.assessmentCutoff)}">`)}
+          ${formField("Required interview rounds", `<input id="njRounds" type="text" value="${esc(d.requiredRounds.join(", "))}">`)}
+          ${formField("Required approvals for LOI", `<input id="njApprovals" type="text" value="${esc(d.requiredApprovals.join(", "))}">`)}
+        </div>
+        <div class="rec-form__actions">
+          <button class="btn btn--primary btn--sm" id="njSubmit">Add job</button>
+          <button class="btn btn--ghost btn--sm" id="njCancel">Cancel</button>
+        </div>
+        <p class="rec-msg" id="recFormMsg" role="status"></p>
+      </div>`;
+      document.getElementById("njSubmit").addEventListener("click", submitNewJob);
+      document.getElementById("njCancel").addEventListener("click", () => { openForm = null; renderForms(); });
+      document.getElementById("njTitle").focus();
+    }
+  }
+
+  function formSay(msg, ok) {
+    const el = document.getElementById("recFormMsg");
+    if (el) { el.textContent = msg; el.className = "rec-msg " + (ok ? "rec-ok" : "rec-warn"); }
+  }
+
+  const csv = (id) => (document.getElementById(id).value || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const num = (id) => { const v = parseFloat(document.getElementById(id).value); return isNaN(v) ? undefined : v; };
+
+  function submitNewApp() {
+    const name = document.getElementById("nfName").value.trim();
+    const email = document.getElementById("nfEmail").value.trim();
+    const jobId = document.getElementById("nfJob").value;
+    if (!name || !email) { formSay("Candidate name and email are required.", false); return; }
+    if (!jobId) { formSay("Pick a job — create one first if the list is empty.", false); return; }
+
+    // Same person (matched by email) keeps one candidate id across jobs, and
+    // can hold at most one application per job.
+    const existing = apps.find((a) => a.email.toLowerCase() === email.toLowerCase());
+    const candidateId = existing ? existing.candidateId : nextId("C", apps.map((a) => a.candidateId));
+    const dup = apps.find((a) => a.candidateId === candidateId && a.jobId === jobId);
+    if (dup) { formSay(name + " already has an application for this job (" + dup.id + ").", false); return; }
+
+    const app = R.createApplication({
+      id: nextId("APP", apps.map((a) => a.id)),
+      candidateId, candidateName: name, email, jobId,
+      profile: {
+        degree: document.getElementById("nfDegree").value.trim() || undefined,
+        branch: document.getElementById("nfBranch").value.trim() || undefined,
+        gradYear: num("nfGradYear"),
+        cgpa: num("nfCgpa"),
+        applicationComplete: document.getElementById("nfComplete").checked,
+      },
+    });
+    apps.unshift(app);
+    saveState();
+    openForm = null; renderForms();
+    renderSummary(); renderTable();
+    openDetail(app.id);
+    say("Added " + app.id + " for " + name + " at the Application stage.", true);
+  }
+
+  function submitNewJob() {
+    const title = document.getElementById("njTitle").value.trim();
+    if (!title) { formSay("The job needs a title.", false); return; }
+    const minCgpa = num("njCgpa");
+    const cutoff = num("njCutoff");
+    const job = {
+      id: nextId("JOB", jobs.map((j) => j.id)),
+      title,
+      criteria: {
+        degrees: csv("njDegrees"),
+        branches: csv("njBranches"),
+        gradYears: csv("njYears").map(Number).filter((n) => !isNaN(n)),
+        minCgpa: minCgpa === undefined ? R.DEFAULT_CRITERIA.minCgpa : minCgpa,
+        assessmentCutoff: cutoff === undefined ? R.DEFAULT_CRITERIA.assessmentCutoff : cutoff,
+        requiredRounds: csv("njRounds"),
+        requiredApprovals: csv("njApprovals"),
+      },
+    };
+    jobs.push(job);
+    saveState();
+    openForm = null; renderForms();
+    refreshJobFilter();
+    renderTable();
+    const el = document.getElementById("recBatchMsg");
+    el.textContent = "Added " + job.id + " — " + title + ". New applications can now target it.";
+    el.className = "rec-msg rec-ok";
+  }
+
+  function refreshJobFilter() {
+    const jobSel = document.getElementById("recJobFilter");
+    const cur = jobSel.value || "All";
+    jobSel.innerHTML = `<option value="All">All jobs</option>` +
+      jobs.map((j) => `<option value="${esc(j.id)}">${esc(j.title)}</option>`).join("");
+    jobSel.value = jobs.some((j) => j.id === cur) || cur === "All" ? cur : "All";
+    filter.job = jobSel.value;
+  }
+
+  // ---- Detail panel & actions -----------------------------------------------
+  let openId = null;
+
+  // Native prompt()/confirm() first. Some embedded sandboxes suppress dialogs
+  // (they return null/false immediately); detect that and fall back to an
+  // inline confirmation form so no action is lost.
+  let pending = null; // { kind: 'hold'|'reject'|'loi', id }
+
+  function ask(message) {
+    const t0 = Date.now();
+    let v = null;
+    try { v = window.prompt(message); } catch (e) { v = null; }
+    if (v === null && Date.now() - t0 < 75) return { blocked: true, value: null };
+    return { blocked: false, value: v };
+  }
+
+  function renderPending(app) {
+    if (!pending || pending.id !== app.id) return "";
+    const cfg = {
+      hold: { label: "Reason for holding " + app.id + " (recorded on the application):", btn: "Confirm hold", cls: "btn--primary" },
+      reject: { label: "Reason for REJECTING " + app.id + " (recorded on the application):", btn: "Confirm rejection", cls: "btn--primary" },
+      loi: { label: "Issuing a Letter of Intent is final and irreversible. Type the application id (" + app.id + ") to confirm:", btn: "Issue LOI", cls: "btn--teal" },
+    }[pending.kind];
+    if (!cfg) return "";
+    return `<div class="rec-pending">
+      <label for="recPendingInput">${esc(cfg.label)}</label>
+      <div class="rec-pending__row">
+        <input id="recPendingInput" type="text" autocomplete="off">
+        <button class="btn ${cfg.cls} btn--sm" data-act="pending-confirm">${esc(cfg.btn)}</button>
+        <button class="btn btn--ghost btn--sm" data-act="pending-cancel">Cancel</button>
+      </div>
+    </div>`;
+  }
+
+  // Stage-appropriate controls for recording the evidence the next gate reads.
+  function evidenceControls(app, job) {
+    if (app.status === "rejected" || app.status === "loi_issued") return "";
+    const c = R.criteriaFor(job);
+    const p = app.profile || {}, asmt = app.assessment || {}, off = app.offer || {};
+
+    if (app.stage === "Application") {
+      return `<div class="rec-evidence">
+        <h4>Update record — eligibility</h4>
+        <div class="rec-form__grid">
+          ${formField("Degree", `<input id="evDegree" type="text" value="${esc(p.degree || "")}">`)}
+          ${formField("Branch", `<input id="evBranch" type="text" value="${esc(p.branch || "")}">`)}
+          ${formField("Graduation year", `<input id="evGradYear" type="number" value="${esc(p.gradYear == null ? "" : p.gradYear)}">`)}
+          ${formField("CGPA (10-point)", `<input id="evCgpa" type="number" step="0.1" min="0" max="10" value="${esc(p.cgpa == null ? "" : p.cgpa)}">`)}
+        </div>
+        <label class="rec-form__check"><input id="evComplete" type="checkbox" ${p.applicationComplete ? "checked" : ""}> Application form is complete</label>
+        <div class="rec-form__actions"><button class="btn btn--ghost btn--sm" data-act="save-profile">Save eligibility record</button></div>
+      </div>`;
+    }
+
+    if (app.stage === "Assessment") {
+      return `<div class="rec-evidence">
+        <h4>Update record — assessment result</h4>
+        <div class="row">
+          <label for="evScore">Score (%) — cutoff is ${esc(c.assessmentCutoff)}:</label>
+          <input id="evScore" type="number" min="0" max="100" value="${esc(asmt.score == null ? "" : asmt.score)}" style="width:90px">
+          <button class="btn btn--ghost btn--sm" data-act="save-assessment">Record result</button>
+        </div>
+        <p class="muted" style="margin:0;font-size:.85rem">Recording a result marks the assessment completed. The gate still decides whether it clears the cutoff.</p>
+      </div>`;
+    }
+
+    if (app.stage === "Interview") {
+      const rounds = (app.interview && app.interview.rounds) || [];
+      const rows = c.requiredRounds.map((name) => {
+        const r = rounds.find((x) => x.name === name) || {};
+        const rec = r.recommendation || "";
+        return `<div class="row">
+          <strong style="min-width:90px">${esc(name)}</strong>
+          <label class="rec-form__check"><input type="checkbox" data-round-done="${esc(name)}" ${r.completed ? "checked" : ""}> completed</label>
+          <select data-round-rec="${esc(name)}">
+            <option value="" ${rec === "" ? "selected" : ""}>panel: not recorded</option>
+            <option value="proceed" ${rec === "proceed" ? "selected" : ""}>panel: proceed</option>
+            <option value="hold" ${rec === "hold" ? "selected" : ""}>panel: hold</option>
+            <option value="reject" ${rec === "reject" ? "selected" : ""}>panel: reject</option>
+          </select>
+          <button class="btn btn--ghost btn--sm" data-act="save-round" data-round="${esc(name)}">Save round</button>
+        </div>`;
+      }).join("");
+      return `<div class="rec-evidence"><h4>Update record — interview rounds</h4>${rows}</div>`;
+    }
+
+    if (app.stage === "Interim Offer") {
+      const parts = [];
+      if (!off.extendedAt) {
+        parts.push(`<button class="btn btn--ghost btn--sm" data-act="extend-offer">Mark offer extended</button>`);
+      } else if (off.accepted !== true) {
+        parts.push(`<button class="btn btn--ghost btn--sm" data-act="accept-offer">Record candidate acceptance</button>`);
+      }
+      const got = off.approvals || [];
+      for (const need of c.requiredApprovals) {
+        if (!got.includes(need)) {
+          parts.push(`<button class="btn btn--ghost btn--sm" data-act="approve" data-approver="${esc(need)}">Record approval: ${esc(need)}</button>`);
+        }
+      }
+      const body = parts.length ? `<div class="row">${parts.join(" ")}</div>`
+        : `<p class="muted" style="margin:0">Offer accepted and every required approval recorded — the LOI gate is open.</p>`;
+      return `<div class="rec-evidence"><h4>Update record — offer &amp; approvals</h4>${body}</div>`;
+    }
+
+    return "";
+  }
+
   function renderDetail(app) {
     const job = jobsById()[app.jobId] || {};
     const c = R.criteriaFor(job);
@@ -114,6 +382,11 @@
         : h.event === "held" ? `Held at ${esc(h.stage)}: ${esc(h.reason)}`
         : h.event === "released" ? `Released from hold at ${esc(h.stage)}`
         : h.event === "rejected" ? `Rejected at ${esc(h.stage)}: ${esc(h.reason)}`
+        : h.event === "applied" ? "Applied"
+        : h.event === "profile_updated" ? `Eligibility record updated (${(h.fields || []).map(esc).join(", ") || "no fields"})`
+        : h.event === "assessment_recorded" ? `Assessment result recorded: score ${esc(h.score)}`
+        : h.event === "round_recorded" ? `Round '${esc(h.round)}' recorded${h.recommendation ? `, panel says '${esc(h.recommendation)}'` : ""}`
+        : h.event === "offer_updated" ? `Offer updated: ${esc(h.noted)}`
         : esc(h.event);
       return `<li><span class="muted">${esc(when)}</span> — ${what}</li>`;
     }).join("");
@@ -166,12 +439,11 @@
           <ul class="rec-history">${history || "<li class='muted'>No events recorded</li>"}</ul>
         </div>
       </div>
+      ${evidenceControls(app, job)}
       <div class="rec-detail__actions">${actions.join(" ") || "<span class='muted'>No actions available.</span>"}</div>
+      ${renderPending(app)}
       <p class="rec-msg" id="recDetailMsg" role="status"></p>`;
   }
-
-  // ---- Detail panel & actions -----------------------------------------------
-  let openId = null;
 
   function openDetail(id) {
     openId = id;
@@ -181,7 +453,9 @@
     panel.classList.remove("hidden");
     panel.innerHTML = renderDetail(app);
     panel.querySelectorAll("[data-act]").forEach((b) =>
-      b.addEventListener("click", () => act(b.getAttribute("data-act"), app)));
+      b.addEventListener("click", () => act(b.getAttribute("data-act"), app, b)));
+    const pi = panel.querySelector("#recPendingInput");
+    if (pi) pi.focus();
     panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
@@ -190,27 +464,68 @@
     if (el) { el.textContent = msg; el.className = "rec-msg " + (ok ? "rec-ok" : "rec-warn"); }
   }
 
-  function act(kind, app) {
+  function act(kind, app, el) {
     const job = jobsById()[app.jobId];
+    const panel = document.getElementById("recDetail");
     let res;
-    if (kind === "close") { openId = null; document.getElementById("recDetail").classList.add("hidden"); return; }
+
+    if (kind === "close") { openId = null; pending = null; panel.classList.add("hidden"); return; }
     if (kind === "advance") res = R.advance(app, job);
     if (kind === "release") res = R.release(app);
-    if (kind === "hold") {
-      const reason = prompt("Reason for holding " + app.id + " (recorded on the application):");
-      if (reason == null) return;
-      res = R.hold(app, reason.trim());
+
+    // Evidence recording — never moves the stage by itself.
+    if (kind === "save-profile") {
+      res = R.updateProfile(app, {
+        degree: document.getElementById("evDegree").value.trim() || undefined,
+        branch: document.getElementById("evBranch").value.trim() || undefined,
+        gradYear: num("evGradYear"),
+        cgpa: num("evCgpa"),
+        applicationComplete: document.getElementById("evComplete").checked,
+      });
     }
-    if (kind === "reject") {
-      const reason = prompt("Reason for REJECTING " + app.id + " (recorded on the application):");
-      if (reason == null) return;
-      res = R.reject(app, reason.trim());
+    if (kind === "save-assessment") {
+      const score = num("evScore");
+      if (score === undefined) { say("Enter a numeric score before recording the result.", false); return; }
+      res = R.recordAssessment(app, { score });
     }
-    if (kind === "loi") {
-      const typed = prompt("Issuing a Letter of Intent is final and irreversible.\n\nType the application id (" + app.id + ") to confirm:");
-      if (typed == null) return;
-      res = R.issueLoi(app, job, { confirm: typed.trim(), issuedBy: "console" });
+    if (kind === "save-round") {
+      const name = el.getAttribute("data-round");
+      const done = panel.querySelector(`[data-round-done="${CSS.escape(name)}"]`);
+      const rec = panel.querySelector(`[data-round-rec="${CSS.escape(name)}"]`);
+      res = R.recordRound(app, {
+        name,
+        completed: done ? done.checked : undefined,
+        recommendation: rec && rec.value ? rec.value : undefined,
+      });
     }
+    if (kind === "extend-offer") res = R.recordOffer(app, { extended: true });
+    if (kind === "accept-offer") res = R.recordOffer(app, { accepted: true });
+    if (kind === "approve") res = R.recordOffer(app, { approval: el.getAttribute("data-approver") });
+
+    // Confirmed actions: native dialog, inline fallback when suppressed.
+    if (kind === "hold" || kind === "reject" || kind === "loi") {
+      const message = kind === "loi"
+        ? "Issuing a Letter of Intent is final and irreversible.\n\nType the application id (" + app.id + ") to confirm:"
+        : "Reason for " + (kind === "hold" ? "holding " : "REJECTING ") + app.id + " (recorded on the application):";
+      const a = ask(message);
+      if (a.blocked) { pending = { kind, id: app.id }; openDetail(app.id); return; }
+      if (a.value == null) return;
+      if (kind === "hold") res = R.hold(app, a.value.trim());
+      if (kind === "reject") res = R.reject(app, a.value.trim());
+      if (kind === "loi") res = R.issueLoi(app, job, { confirm: a.value.trim(), issuedBy: "console" });
+    }
+    if (kind === "pending-cancel") { pending = null; openDetail(app.id); return; }
+    if (kind === "pending-confirm") {
+      const val = ((document.getElementById("recPendingInput") || {}).value || "").trim();
+      const k = pending && pending.kind;
+      if (k === "hold") res = R.hold(app, val);
+      else if (k === "reject") res = R.reject(app, val);
+      else if (k === "loi") res = R.issueLoi(app, job, { confirm: val, issuedBy: "console" });
+      else return;
+      if (res.ok) pending = null;
+      kind = k;
+    }
+
     if (!res) return;
     saveState();
     renderSummary(); renderTable();
@@ -221,7 +536,6 @@
   // "Advance all ready" — one stage each, never issues an LOI. Reports the
   // exact split: advanced / not ready / excluded.
   function runBatch() {
-    const before = R.summarize(apps);
     const out = R.batchAdvance(apps, jobsById());
     saveState();
     renderSummary(); renderTable();
@@ -236,17 +550,14 @@
       (readyLoi ? " " + readyLoi + " application(s) are ready for LOI — issue individually from their details." : "");
     const el = document.getElementById("recBatchMsg");
     el.textContent = msg; el.className = "rec-msg " + (out.advanced.length ? "rec-ok" : "rec-warn");
-    void before;
   }
 
   // ---- Boot -------------------------------------------------------------------
   document.addEventListener("DOMContentLoaded", function () {
     loadState();
 
-    const jobSel = document.getElementById("recJobFilter");
-    jobSel.innerHTML = `<option value="All">All jobs</option>` +
-      jobs.map((j) => `<option value="${esc(j.id)}">${esc(j.title)}</option>`).join("");
-    jobSel.addEventListener("change", () => { filter.job = jobSel.value; renderTable(); });
+    refreshJobFilter();
+    document.getElementById("recJobFilter").addEventListener("change", (e) => { filter.job = e.target.value; renderTable(); });
 
     const stageChips = document.getElementById("recStageChips");
     stageChips.innerHTML = `<button class="chip active" data-val="All">All stages</button>` +
@@ -264,12 +575,37 @@
     const search = document.getElementById("recSearch");
     search.addEventListener("input", () => { filter.q = search.value; renderTable(); });
 
+    document.getElementById("recNewAppBtn").addEventListener("click", () => {
+      openForm = openForm === "app" ? null : "app"; renderForms();
+    });
+    document.getElementById("recNewJobBtn").addEventListener("click", () => {
+      openForm = openForm === "job" ? null : "job"; renderForms();
+    });
+
     document.getElementById("recBatchBtn").addEventListener("click", runBatch);
-    document.getElementById("recResetBtn").addEventListener("click", () => {
-      if (!confirm("Reset the console to the sample dataset? Actions taken in this browser will be discarded.")) return;
-      resetState(); openId = null;
+
+    const resetBtn = document.getElementById("recResetBtn");
+    let resetArmed = null;
+    resetBtn.addEventListener("click", () => {
+      const t0 = Date.now();
+      let ok = false;
+      try { ok = window.confirm("Reset the console to the sample dataset? Applications and jobs added in this browser will be discarded."); } catch (e) {}
+      if (!ok) {
+        if (Date.now() - t0 >= 75) return; // real dialog, user said no
+        // dialog suppressed by the sandbox → two-click arming fallback
+        if (!resetArmed) {
+          resetBtn.textContent = "Click again to reset";
+          resetArmed = setTimeout(() => { resetArmed = null; resetBtn.textContent = "Reset demo data"; }, 4000);
+          return;
+        }
+        clearTimeout(resetArmed); resetArmed = null;
+        resetBtn.textContent = "Reset demo data";
+      }
+      resetState(); openId = null; pending = null; openForm = null;
+      renderForms();
       document.getElementById("recDetail").classList.add("hidden");
       document.getElementById("recBatchMsg").textContent = "";
+      refreshJobFilter();
       renderSummary(); renderTable();
     });
 
