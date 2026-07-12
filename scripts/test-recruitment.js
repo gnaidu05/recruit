@@ -182,6 +182,32 @@ console.log("Creating records and recording evidence");
     "every piece of recorded evidence is in the audit history");
 }
 
+console.log("Bulk status updates follow the same rules and report the exact split");
+{
+  const apps = clone(RECRUIT_APPS);
+  // Advance a mixed bag: ready, gate-unmet, held, LOI-ready, and a bogus id.
+  const out = R.bulkStatus(apps, jobsById, ["APP-001", "APP-002", "APP-009", "APP-010", "APP-999"], "advance");
+  assert(out.done.length === 1 && out.done[0].id === "APP-001", "bulk advance: only the gate-met application moves");
+  assert(out.failed.some((f) => f.id === "APP-002") && out.failed.some((f) => f.id === "APP-010"),
+    "bulk advance: gate-unmet and held applications are reported unchanged, with reasons");
+  const f9 = out.failed.find((f) => f.id === "APP-009");
+  assert(f9 && /explicit-only/.test(f9.reasons[0]) && apps.find((a) => a.id === "APP-009").stage === "Interim Offer",
+    "bulk advance can never issue an LOI");
+  assert(out.missing.length === 1 && out.missing[0] === "APP-999", "unknown ids land in the missing bucket");
+  assert(out.done.length + out.failed.length + out.missing.length === 5, "the split accounts for every id");
+
+  // Hold without a reason fails for all; with a reason it lands and is recorded.
+  const noReason = R.bulkStatus(apps, jobsById, ["APP-003", "APP-005"], "hold");
+  assert(noReason.done.length === 0 && noReason.failed.length === 2, "bulk hold without a reason changes nothing");
+  const held = R.bulkStatus(apps, jobsById, ["APP-003", "APP-005"], "hold", "Batch review pending");
+  assert(held.done.length === 2 && apps.filter((a) => a.statusReason === "Batch review pending").length === 2,
+    "bulk hold records the same reason on every held application");
+  const released = R.bulkStatus(apps, jobsById, ["APP-003", "APP-005"], "release");
+  assert(released.done.length === 2, "bulk release restores the held applications");
+  assert(R.bulkStatus(apps, jobsById, ["APP-001"], "promote").failed[0].reasons[0].includes("Unknown bulk action"),
+    "an unknown bulk action is refused, not ignored");
+}
+
 console.log("");
 if (failures) { console.error(failures + " failure(s)."); process.exit(1); }
 console.log("All recruitment engine tests passed.");

@@ -39,6 +39,7 @@
     <div class="rec-toolbar">
       <button class="btn btn--primary btn--sm" id="recNewAppBtn">+ New application</button>
       <button class="btn btn--ghost btn--sm" id="recNewJobBtn">+ New job</button>
+      <button class="btn btn--ghost btn--sm" id="recImportBtn">Import CSV</button>
       <select id="recJobFilter" aria-label="Filter by job"></select>
       <select id="recStatusFilter" aria-label="Filter by status">
         <option value="All">All statuses</option>
@@ -57,9 +58,10 @@
     <p class="rec-msg" id="recBatchMsg" role="status"></p>
 
     <p class="result-count" id="recCount"></p>
+    <div class="rec-bulk hidden" id="recBulkBar"></div>
     <div class="rec-table-wrap">
       <table class="rec-table">
-        <thead><tr><th>Application</th><th>Candidate</th><th>Job</th><th>Stage</th><th>Status / gate</th><th></th></tr></thead>
+        <thead><tr><th><input type="checkbox" id="recSelAll" aria-label="Select all visible applications"></th><th>Application</th><th>Candidate</th><th>Job</th><th>Stage</th><th>Status / gate</th><th></th></tr></thead>
         <tbody id="recRows"></tbody>
       </table>
     </div>

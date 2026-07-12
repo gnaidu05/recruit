@@ -96,6 +96,10 @@
     return `<span class="rec-status rec-status--waiting">Gate not met</span>`;
   }
 
+  // Ids ticked for a bulk status update. Survives re-renders; pruned of
+  // applications that no longer exist.
+  const selected = new Set();
+
   function renderTable() {
     const rows = visibleApps();
     const jb = jobsById();
@@ -104,16 +108,90 @@
 
     document.getElementById("recRows").innerHTML = rows.map((a) => `
       <tr class="rec-row" data-app="${esc(a.id)}">
+        <td><input type="checkbox" data-sel="${esc(a.id)}" ${selected.has(a.id) ? "checked" : ""} aria-label="Select ${esc(a.id)}"></td>
         <td><strong>${esc(a.id)}</strong></td>
         <td>${esc(a.candidateName)}<div class="muted rec-sub">${esc(a.email)}</div></td>
         <td>${esc((jb[a.jobId] || {}).title || a.jobId)}</td>
         <td>${esc(a.stage)}</td>
         <td>${gateBadge(a)}${a.statusReason ? `<div class="muted rec-sub">${esc(a.statusReason)}</div>` : ""}</td>
         <td><button class="btn btn--ghost btn--sm" data-detail="${esc(a.id)}">Details</button></td>
-      </tr>`).join("") || `<tr><td colspan="6" class="muted" style="padding:18px">No applications match the current filters.</td></tr>`;
+      </tr>`).join("") || `<tr><td colspan="7" class="muted" style="padding:18px">No applications match the current filters.</td></tr>`;
 
     document.querySelectorAll("[data-detail]").forEach((b) =>
       b.addEventListener("click", () => openDetail(b.getAttribute("data-detail"))));
+    document.querySelectorAll("[data-sel]").forEach((cb) =>
+      cb.addEventListener("change", () => {
+        const id = cb.getAttribute("data-sel");
+        if (cb.checked) selected.add(id); else selected.delete(id);
+        syncSelAll();
+        renderBulkBar();
+      }));
+    syncSelAll();
+    renderBulkBar();
+  }
+
+  function syncSelAll() {
+    const selAll = document.getElementById("recSelAll");
+    if (!selAll) return;
+    const rows = visibleApps();
+    selAll.checked = rows.length > 0 && rows.every((a) => selected.has(a.id));
+  }
+
+  // ---- Bulk status updates ------------------------------------------------
+  function renderBulkBar() {
+    for (const id of [...selected]) if (!apps.some((a) => a.id === id)) selected.delete(id);
+    const bar = document.getElementById("recBulkBar");
+    if (!selected.size) { bar.classList.add("hidden"); bar.innerHTML = ""; return; }
+    bar.classList.remove("hidden");
+    bar.innerHTML = `
+      <strong>${selected.size} selected</strong>
+      <button class="btn btn--primary btn--sm" data-bulk="advance">Advance selected</button>
+      <button class="btn btn--ghost btn--sm" data-bulk="hold">Hold selected…</button>
+      <button class="btn btn--ghost btn--sm" data-bulk="reject">Reject selected…</button>
+      <button class="btn btn--ghost btn--sm" data-bulk="release">Release selected</button>
+      <button class="btn btn--ghost btn--sm" data-bulk="clear">Clear</button>
+      <span class="rec-bulk__reason" id="recBulkReason"></span>`;
+    bar.querySelectorAll("[data-bulk]").forEach((b) =>
+      b.addEventListener("click", () => bulkAct(b.getAttribute("data-bulk"))));
+  }
+
+  function bulkSay(msg, ok) {
+    const el = document.getElementById("recBatchMsg");
+    el.textContent = msg; el.className = "rec-msg " + (ok ? "rec-ok" : "rec-warn");
+  }
+
+  function bulkAct(action) {
+    if (action === "clear") { selected.clear(); renderTable(); return; }
+    if (action === "hold" || action === "reject") {
+      // The reason is recorded on every affected application, so it is asked
+      // for inline, once, before anything changes.
+      const wrap = document.getElementById("recBulkReason");
+      wrap.innerHTML = `
+        <input id="recBulkReasonInput" type="text" placeholder="Reason — recorded on every application">
+        <button class="btn btn--primary btn--sm" id="recBulkConfirm">Confirm ${esc(action)}</button>`;
+      document.getElementById("recBulkConfirm").addEventListener("click", () => {
+        const reason = document.getElementById("recBulkReasonInput").value.trim();
+        if (!reason) { bulkSay("A bulk " + action + " needs a reason — it is recorded on every application.", false); return; }
+        runBulkStatus(action, reason);
+      });
+      document.getElementById("recBulkReasonInput").focus();
+      return;
+    }
+    runBulkStatus(action);
+  }
+
+  function runBulkStatus(action, reason) {
+    const out = R.bulkStatus(apps, jobsById(), [...selected], action, reason);
+    saveState();
+    renderSummary(); renderTable();
+    if (openId) openDetail(openId);
+    let msg = "Bulk " + action + " — " + out.done.length + " done, " + out.failed.length + " unchanged" +
+      (out.missing.length ? ", " + out.missing.length + " not found" : "") + ".";
+    if (out.failed.length) {
+      msg += " Unchanged: " + out.failed.slice(0, 3).map((f) => f.id + " (" + f.reasons[0] + ")").join("; ") +
+        (out.failed.length > 3 ? "; +" + (out.failed.length - 3) + " more — open details for reasons." : ".");
+    }
+    bulkSay(msg, out.done.length > 0);
   }
 
   // ---- Creation forms ---------------------------------------------------------
@@ -176,7 +254,124 @@
       document.getElementById("njSubmit").addEventListener("click", submitNewJob);
       document.getElementById("njCancel").addEventListener("click", () => { openForm = null; renderForms(); });
       document.getElementById("njTitle").focus();
+
+    } else if (openForm === "import") {
+      host.innerHTML = `<div class="rec-form">
+        <h3>Bulk import candidates</h3>
+        <p class="muted" style="margin-top:-6px">Paste CSV below or pick a file. A header row is required; columns <code>name</code>, <code>email</code> and <code>job</code> (job id or exact title) are mandatory, <code>degree</code>, <code>branch</code>, <code>gradYear</code>, <code>cgpa</code> and <code>complete</code> (yes/no) are optional. Every imported application starts at the Application stage — stage moves still go through the gates.</p>
+        <input type="file" id="biFile" accept=".csv,text/csv,text/plain" aria-label="CSV file">
+        <textarea id="biText" rows="7" spellcheck="false" placeholder="name,email,job,degree,branch,gradYear,cgpa,complete"></textarea>
+        <div class="rec-form__actions">
+          <button class="btn btn--primary btn--sm" id="biSubmit">Import</button>
+          <button class="btn btn--ghost btn--sm" id="biSample">Load sample rows</button>
+          <button class="btn btn--ghost btn--sm" id="biCancel">Cancel</button>
+        </div>
+        <p class="rec-msg" id="recFormMsg" role="status"></p>
+        <ul class="rec-reasons" id="biSkipped"></ul>
+      </div>`;
+      document.getElementById("biFile").addEventListener("change", (e) => {
+        const f = e.target.files && e.target.files[0];
+        if (f) f.text().then((t) => { document.getElementById("biText").value = t; });
+      });
+      document.getElementById("biSample").addEventListener("click", () => {
+        document.getElementById("biText").value =
+          "name,email,job,degree,branch,gradYear,cgpa,complete\n" +
+          "Asha Patel,asha.patel@example.com,JOB-SWE-26,B.Tech,CSE,2026,8.3,yes\n" +
+          "Ravi Kumar,ravi.kumar@example.com,Graduate QA Engineer — 2026 Batch,B.Sc,Computer Science,2026,7.2,yes\n" +
+          "Zoya Khan,zoya.khan@example.com,JOB-SWE-26,B.E.,IT,2025,7.8,no";
+      });
+      document.getElementById("biSubmit").addEventListener("click", importCsv);
+      document.getElementById("biCancel").addEventListener("click", () => { openForm = null; renderForms(); });
+      document.getElementById("biText").focus();
     }
+  }
+
+  // ---- CSV import -----------------------------------------------------------
+  // Minimal CSV parser: quoted fields, escaped quotes, CRLF.
+  function parseCsv(text) {
+    const rows = [];
+    let row = [], field = "", inQ = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inQ) {
+        if (ch === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else inQ = false; }
+        else field += ch;
+      } else if (ch === '"') inQ = true;
+      else if (ch === ",") { row.push(field); field = ""; }
+      else if (ch === "\n" || ch === "\r") {
+        if (ch === "\r" && text[i + 1] === "\n") i++;
+        row.push(field); field = "";
+        if (row.some((c) => c.trim() !== "")) rows.push(row);
+        row = [];
+      } else field += ch;
+    }
+    row.push(field);
+    if (row.some((c) => c.trim() !== "")) rows.push(row);
+    return rows;
+  }
+
+  function importCsv() {
+    const text = document.getElementById("biText").value;
+    const skippedEl = document.getElementById("biSkipped");
+    skippedEl.innerHTML = "";
+    const rows = parseCsv(text);
+    if (rows.length < 2) { formSay("Nothing to import: need a header row plus at least one data row.", false); return; }
+
+    const header = rows[0].map((h) => h.trim().toLowerCase().replace(/[^a-z]/g, ""));
+    const col = (...names) => header.findIndex((h) => names.includes(h));
+    const ci = {
+      name: col("name", "candidatename", "candidate"),
+      email: col("email", "mail", "emailid"),
+      job: col("job", "jobid", "jobtitle", "role", "position"),
+      degree: col("degree", "qualification"),
+      branch: col("branch", "stream", "specialization"),
+      gradYear: col("gradyear", "graduationyear", "year", "batch", "passingyear"),
+      cgpa: col("cgpa", "gpa", "percentage", "marks"),
+      complete: col("complete", "applicationcomplete", "formcomplete"),
+    };
+    if (ci.name < 0 || ci.email < 0 || ci.job < 0) {
+      formSay("The header row must include name, email and job columns (found: " + rows[0].map((h) => h.trim()).join(", ") + ").", false);
+      return;
+    }
+
+    const cell = (r, i) => (i >= 0 && r[i] != null ? String(r[i]).trim() : "");
+    const yes = (s) => /^(y|yes|true|1|complete|done)$/i.test(s);
+    const added = [], skipped = [];
+
+    for (let n = 1; n < rows.length; n++) {
+      const r = rows[n], line = n + 1;
+      const name = cell(r, ci.name), email = cell(r, ci.email), jobRef = cell(r, ci.job);
+      if (!name || !email || !jobRef) { skipped.push({ line, reason: "missing name, email or job" }); continue; }
+      const job = jobs.find((j) => j.id.toLowerCase() === jobRef.toLowerCase() || j.title.toLowerCase() === jobRef.toLowerCase());
+      if (!job) { skipped.push({ line, reason: "unknown job '" + jobRef + "'" }); continue; }
+      const existing = apps.find((a) => a.email.toLowerCase() === email.toLowerCase());
+      const candidateId = existing ? existing.candidateId : nextId("C", apps.map((a) => a.candidateId));
+      if (apps.some((a) => a.candidateId === candidateId && a.jobId === job.id)) {
+        skipped.push({ line, reason: name + " already has an application for " + job.id });
+        continue;
+      }
+      const gy = parseInt(cell(r, ci.gradYear), 10);
+      const cg = parseFloat(cell(r, ci.cgpa));
+      const app = R.createApplication({
+        id: nextId("APP", apps.map((a) => a.id)),
+        candidateId, candidateName: name, email, jobId: job.id,
+        profile: {
+          degree: cell(r, ci.degree) || undefined,
+          branch: cell(r, ci.branch) || undefined,
+          gradYear: isNaN(gy) ? undefined : gy,
+          cgpa: isNaN(cg) ? undefined : cg,
+          applicationComplete: yes(cell(r, ci.complete)),
+        },
+      });
+      apps.push(app);
+      added.push(app.id);
+    }
+
+    saveState();
+    renderSummary(); renderTable();
+    formSay("Imported " + added.length + " application(s)" +
+      (skipped.length ? "; " + skipped.length + " row(s) skipped:" : "."), added.length > 0);
+    skippedEl.innerHTML = skipped.map((s) => `<li>line ${s.line}: ${esc(s.reason)}</li>`).join("");
   }
 
   function formSay(msg, ok) {
@@ -581,6 +776,16 @@
     document.getElementById("recNewJobBtn").addEventListener("click", () => {
       openForm = openForm === "job" ? null : "job"; renderForms();
     });
+    document.getElementById("recImportBtn").addEventListener("click", () => {
+      openForm = openForm === "import" ? null : "import"; renderForms();
+    });
+
+    document.getElementById("recSelAll").addEventListener("change", (e) => {
+      const rows = visibleApps();
+      if (e.target.checked) rows.forEach((a) => selected.add(a.id));
+      else rows.forEach((a) => selected.delete(a.id));
+      renderTable();
+    });
 
     document.getElementById("recBatchBtn").addEventListener("click", runBatch);
 
@@ -601,7 +806,7 @@
         clearTimeout(resetArmed); resetArmed = null;
         resetBtn.textContent = "Reset demo data";
       }
-      resetState(); openId = null; pending = null; openForm = null;
+      resetState(); openId = null; pending = null; openForm = null; selected.clear();
       renderForms();
       document.getElementById("recDetail").classList.add("hidden");
       document.getElementById("recBatchMsg").textContent = "";

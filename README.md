@@ -24,6 +24,16 @@ engine runs against the Supabase tables in
 - **+ New application** — add a candidate to a job. The same person (matched
   by email) keeps one candidate id across jobs and can hold at most one
   application per job.
+- **Import CSV** — bulk-upload candidates. Paste CSV or pick a file; a header
+  row with `name`, `email` and `job` (job id or exact title) is required, and
+  `degree`, `branch`, `gradYear`, `cgpa`, `complete` are optional. Every row
+  is validated independently and the result is an exact split — imported vs
+  skipped, each skip with its line number and reason.
+- **Bulk status updates** — tick the checkboxes (or select-all) and use the
+  bulk bar: *Advance selected* (gate-checked per application), *Hold* /
+  *Reject* (one reason, recorded on every affected application), *Release*.
+  The result reports done / unchanged / not found, naming the unchanged
+  applications and why. A bulk advance can never issue an LOI.
 - **Move candidates between buckets** — open an application's details and use
   the *Update record* section to record the evidence the next gate reads:
   eligibility fields at Application, the assessment score at Assessment,
@@ -138,7 +148,7 @@ excluded — and why".
 node scripts/test-recruitment.js
 ```
 
-56 assertions covering the gates, the no-skip rule, explicit-only LOI
-issuance, hold/reject reasons, batch splits, per-job application
-independence, and the create/record-evidence lifecycle from a blank
-application to an issued LOI.
+65 assertions covering the gates, the no-skip rule, explicit-only LOI
+issuance, hold/reject reasons, batch splits, bulk status updates, per-job
+application independence, and the create/record-evidence lifecycle from a
+blank application to an issued LOI.

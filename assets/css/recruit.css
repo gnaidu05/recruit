@@ -184,3 +184,14 @@ code { background: var(--accent-soft); padding: 1px 5px; border-radius: 5px; fon
 .rec-evidence .row:last-child { margin-bottom: 0; }
 .rec-evidence input[type="number"], .rec-evidence select { padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: inherit; font: inherit; }
 .rec-evidence .rec-form__check { margin-top: 0; }
+
+/* Bulk selection bar */
+.rec-bulk { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 12px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--card); }
+.rec-bulk__reason { display: flex; flex: 1; gap: 8px; min-width: 0; }
+.rec-bulk__reason:empty { display: none; }
+.rec-bulk__reason input { flex: 1; min-width: 180px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: inherit; font: inherit; }
+.rec-table td:first-child, .rec-table th:first-child { width: 34px; }
+
+/* Bulk import */
+#biText { display: block; width: 100%; margin-top: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: inherit; font: .88rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; resize: vertical; }
+#biFile { font: inherit; color: var(--muted); }

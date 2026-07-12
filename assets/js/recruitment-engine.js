@@ -339,6 +339,26 @@
     return { ok: true };
   }
 
+  // Apply one status action to many applications by id. Same rules as the
+  // single-application actions — a bulk advance can no more skip a gate or
+  // issue an LOI than an individual one. Returns the exact split.
+  function bulkStatus(apps, jobsById, ids, action, reason, opts) {
+    const out = { done: [], failed: [], missing: [] };
+    for (const id of ids) {
+      const app = apps.find((a) => a.id === id);
+      if (!app) { out.missing.push(id); continue; }
+      let res;
+      if (action === "advance") res = advance(app, jobsById[app.jobId], opts);
+      else if (action === "hold") res = hold(app, reason, opts);
+      else if (action === "reject") res = reject(app, reason, opts);
+      else if (action === "release") res = release(app, opts);
+      else res = { ok: false, reasons: ["Unknown bulk action: " + action] };
+      if (res.ok) out.done.push({ id, action });
+      else out.failed.push({ id, reasons: res.reasons });
+    }
+    return out;
+  }
+
   // ---- Reporting -----------------------------------------------------------
   function summarize(apps) {
     const byStage = {};
@@ -359,7 +379,7 @@
     criteriaFor, stageIndex, nextStage,
     gateCheck, advance, issueLoi, hold, release, reject,
     createApplication, updateProfile, recordAssessment, recordRound, recordOffer,
-    batchAdvance, summarize,
+    batchAdvance, bulkStatus, summarize,
   };
 
   if (typeof module !== "undefined" && module.exports) module.exports = api;
